@@ -1,0 +1,1959 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Aplikasi Bimbingan Guru Wali - SMA Negeri 1 Panggul</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Impor Library untuk PDF & Excel -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+  
+  <!-- Impor Firebase SDK -->
+  <script type="module">
+    // Import fungsi yang kita perlukan dari Firebase SDK
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+    import { 
+      getAuth, 
+      signInAnonymously, 
+      signInWithCustomToken, 
+      onAuthStateChanged 
+    } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+    import { 
+      getFirestore, 
+      doc, 
+      getDoc, 
+      setDoc, 
+      addDoc, 
+      updateDoc, 
+      deleteDoc, 
+      onSnapshot, 
+      collection, 
+      query, 
+      where, 
+      getDocs,
+      writeBatch,
+      Timestamp
+    } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+    import { setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+
+    // --- INISIALISASI FIREBASE ---
+    
+    // Aktifkan log untuk debugging
+    setLogLevel('Debug');
+
+    // Variabel ini akan disediakan oleh lingkungan Canvas
+   const firebaseConfig = {
+  apiKey: "AIzaSyBqU5wx3a6JEVo2msfK_XVq44lodJSp_hw",
+  authDomain: "guruwali-b079c.firebaseapp.com",
+  projectId: "guruwali-b079c",
+  storageBucket: "guruwali-b079c.firebasestorage.app",
+  messagingSenderId: "307158650669",
+  appId: "1:307158650669:web:5b6ae60af05f33a1ee4da4",
+  measurementId: "G-DTNM1R40ST"
+};
+    const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+    const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+    let app, auth, db;
+    let userId; // ID unik untuk pengguna (guru) ini
+    let isAuthReady = false; // Status kesiapan otentikasi
+    let currentSettings = {}; // Menyimpan settings dari Firestore
+
+    // Koleksi referensi (akan diinisialisasi setelah auth siap)
+    let siswaCollection, bimbinganCollection, agendaCollection, settingsDoc;
+
+    // Fungsi untuk menginisialisasi referensi database setelah user login
+    function initializeDbRefs(uid) {
+        userId = uid;
+        const basePath = `artifacts/${appId}/users/${userId}`;
+        
+        siswaCollection = collection(db, `${basePath}/siswa`);
+        bimbinganCollection = collection(db, `${basePath}/bimbingan`);
+        agendaCollection = collection(db, `${basePath}/agenda`);
+        settingsDoc = doc(db, `${basePath}/settings/appSettings`);
+    }
+    
+    // Fungsi untuk memuat dan menerapkan settings
+    async function loadAndApplySettings() {
+        if (!settingsDoc) return;
+        
+        try {
+            const docSnap = await getDoc(settingsDoc);
+            if (docSnap.exists()) {
+                currentSettings = docSnap.data();
+            } else {
+                // Jika tidak ada settings, buat default
+                currentSettings = {
+                    tahunAjaran: "2025/2026",
+                    semester: "1",
+                    namaGuruWali: "Belum Diatur",
+                    nipGuruWali: "",
+                    logoSekolah: null
+                };
+                await setDoc(settingsDoc, currentSettings);
+            }
+            applySettingsToUI();
+        } catch (error) {
+            console.error("Error loading settings: ", error);
+        }
+    }
+
+    // Fungsi untuk menerapkan settings ke UI
+    function applySettingsToUI() {
+        document.getElementById('namaGuruWali').textContent = currentSettings.namaGuruWali || "Belum Diatur";
+        document.getElementById('tahunAjaran').textContent = currentSettings.tahunAjaran || "2025/2026";
+        if (currentSettings.logoSekolah) {
+            document.getElementById('logoSekolah').src = currentSettings.logoSekolah;
+        }
+    }
+
+    // Fungsi untuk menyimpan settings
+    window.simpanTahunAjaran = async function(event) {
+        event.preventDefault();
+        
+        const newSettings = {
+            namaGuruWali: document.getElementById('inputNamaGuruWali').value || "Belum Diatur",
+            nipGuruWali: document.getElementById('inputNipGuruWali').value || "",
+            tahunAjaran: document.getElementById('selectTahunAjaran').value,
+            semester: document.querySelector('input[name="semester"]:checked').value,
+            logoSekolah: currentSettings.logoSekolah // Pertahankan logo yang ada
+        };
+        
+        try {
+            await setDoc(settingsDoc, newSettings, { merge: true });
+            currentSettings = newSettings; // Update cache lokal
+            applySettingsToUI();
+            closeModal('modalSettingTahun');
+            showCustomAlert('⚙️ Pengaturan aplikasi berhasil disimpan di cloud.');
+        } catch (error) {
+            console.error("Error saving settings: ", error);
+            showCustomAlert('❌ Gagal menyimpan pengaturan ke cloud.', 'Error');
+        }
+    }
+
+    // Fungsi untuk menyimpan logo
+    window.handleLogoUpload = function(event) {
+        const file = event.target.files[0];
+        if (file && file.type.startsWith('image/')) {
+            const reader = new FileReader();
+            reader.onload = async function(e) {
+                const dataURL = e.target.result;
+                document.getElementById('logoSekolah').src = dataURL;
+                currentSettings.logoSekolah = dataURL; // Simpan di 'database'
+                
+                try {
+                    await setDoc(settingsDoc, { logoSekolah: dataURL }, { merge: true });
+                    showCustomAlert('Logo sekolah berhasil diperbarui di cloud.');
+                } catch (error) {
+                    console.error("Error saving logo: ", error);
+                    showCustomAlert('❌ Gagal menyimpan logo ke cloud.', 'Error');
+                }
+            };
+            reader.readAsDataURL(file);
+        } else {
+            showCustomAlert('❌ Gagal! File yang dipilih bukan gambar.', 'Error');
+        }
+        event.target.value = null;
+    }
+
+    // Inisialisasi Firebase App
+    try {
+        app = initializeApp(firebaseConfig);
+        auth = getAuth(app);
+        db = getFirestore(app);
+        
+        // Listener status otentikasi
+        onAuthStateChanged(auth, async (user) => {
+            if (user) {
+                console.log("Otentikasi berhasil, User ID:", user.uid);
+                document.getElementById('loadingOverlay').classList.add('hidden'); // Sembunyikan loading
+                
+                initializeDbRefs(user.uid);
+                isAuthReady = true;
+                
+                // Setelah auth siap, muat settings dan data
+                await loadAndApplySettings();
+                initializeDataListeners(); // Mulai mendengarkan data
+                
+            } else {
+                console.log("User belum login.");
+                isAuthReady = false;
+                // Coba login lagi jika token ada
+                if (initialAuthToken) {
+                    await signInWithCustomToken(auth, initialAuthToken).catch(err => {
+                        console.error("Gagal login dengan custom token, coba anonim:", err);
+                        signInAnonymously(auth);
+                    });
+                } else {
+                    await signInAnonymously(auth);
+                }
+            }
+        });
+
+    } catch (e) {
+        console.error("Error initializing Firebase: ", e);
+        document.getElementById('loadingMessage').textContent = 'Gagal terhubung ke database. Cek konsol.';
+    }
+
+    // --- FUNGSI RENDER (Sekarang menggunakan onSnapshot) ---
+    
+    function initializeDataListeners() {
+        if (!isAuthReady) return;
+        
+        // 1. Listener untuk Data Siswa
+        onSnapshot(siswaCollection, (snapshot) => {
+            let siswaList = [];
+            snapshot.forEach((doc) => {
+                siswaList.push({ id: doc.id, ...doc.data() });
+            });
+            renderSiswaTable(siswaList);
+            updateSiswaDropdowns(siswaList);
+            updateDashboardStatsSiswa(siswaList);
+        }, (error) => console.error("Error listening to siswa: ", error));
+        
+        // 2. Listener untuk Bimbingan
+        onSnapshot(bimbinganCollection, (snapshot) => {
+            let bimbinganList = [];
+            snapshot.forEach((doc) => {
+                bimbinganList.push({ id: doc.id, ...doc.data() });
+            });
+            renderRiwayat(bimbinganList);
+            updateDashboardStatsBimbingan(bimbinganList);
+        }, (error) => console.error("Error listening to bimbingan: ", error));
+        
+        // 3. Listener untuk Agenda
+        onSnapshot(agendaCollection, (snapshot) => {
+            let agendaList = [];
+            snapshot.forEach((doc) => {
+                agendaList.push({ id: doc.id, ...doc.data() });
+            });
+            renderAgenda(agendaList);
+        }, (error) => console.error("Error listening to agenda: ", error));
+    }
+    
+    function renderSiswaTable(siswaList) {
+      const tbody = document.getElementById('daftarSiswa');
+      tbody.innerHTML = ''; // Kosongkan tabel
+      
+      if (siswaList.length === 0) {
+        tbody.innerHTML = `<tr><td colspan="7" class="text-center text-gray-500 py-4">Tidak ada data siswa.</td></tr>`;
+        return;
+      }
+      
+      siswaList.forEach((siswa, index) => {
+        const status = getStatusBadge(siswa.status);
+        // Perhatikan `siswa.id` sekarang adalah string dari Firestore
+        const row = `
+          <tr class="border-b hover:bg-gray-50">
+            <td class="px-4 py-3">${index + 1}</td>
+            <td class="px-4 py-3 font-medium">${siswa.nama}</td>
+            <td class="px-4 py-3">${siswa.kelas}</td>
+            <td class="px-4 py-3">${siswa.nis}</td>
+            <td class="px-4 py-3">${siswa.namaOrtu}</td>
+            <td class="px-4 py-3">${status}</td>
+            <td class="px-4 py-3 whitespace-nowrap">
+              <button onclick="lihatDetailSiswa('${siswa.id}')" class="text-blue-600 hover:text-blue-800 mr-2" title="Lihat Detail">👁️</button>
+              <button onclick="editSiswa('${siswa.id}')" class="text-yellow-600 hover:text-yellow-800 mr-2" title="Edit Data">✏️</button>
+              <button onclick="hapusSiswa('${siswa.id}', '${siswa.nama}')" class="text-red-600 hover:text-red-800 mr-2" title="Hapus Data">🗑️</button>
+              <button onclick="mulaiKonseling('${siswa.id}', '${siswa.nama}')" class="text-green-600 hover:text-green-800" title="Mulai Konseling">💬</button>
+            </td>
+          </tr>
+        `;
+        tbody.innerHTML += row;
+      });
+    }
+
+    function renderAgenda(agendaList) {
+      const container = document.getElementById('agendaHariIni');
+      container.innerHTML = '';
+      
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      const todayStr = today.toISOString().split('T')[0];
+      
+      const sevenDays = new Date(today);
+      sevenDays.setDate(today.getDate() + 7);
+      const sevenDaysStr = sevenDays.toISOString().split('T')[0];
+
+      const agendaMingguIni = agendaList.filter(item => {
+        return item.tanggal >= todayStr && item.tanggal <= sevenDaysStr;
+      });
+
+      if (agendaMingguIni.length === 0) {
+        container.innerHTML = `<p class="text-gray-500 text-center">Tidak ada agenda untuk 7 hari ke depan.</p>`;
+        return;
+      }
+      
+      agendaMingguIni.sort((a, b) => (a.tanggal + a.waktu).localeCompare(b.tanggal + b.waktu));
+      
+      agendaMingguIni.forEach(item => {
+        const tglAgenda = new Date(item.tanggal + 'T' + item.waktu);
+        const tglStr = tglAgenda.toLocaleDateString('id-ID', { weekday: 'long', day: '2-digit', month: 'short' });
+        
+        const agendaItem = `
+          <div class="flex items-start justify-between p-3 bg-yellow-50 rounded-lg border-l-4 border-yellow-400">
+            <div>
+              <p class="font-semibold text-gray-800">${item.jenis} - ${item.namaSiswa}</p>
+              <p class="text-sm text-gray-600">${item.deskripsi}</p>
+              <p class="text-xs text-gray-500 font-medium mt-1">${tglStr}</p>
+            </div>
+            <span class="text-sm bg-yellow-200 text-yellow-800 px-2 py-1 rounded ml-2 flex-shrink-0">${item.waktu}</span>
+          </div>
+        `;
+        container.innerHTML += agendaItem;
+      });
+    }
+
+    function renderRiwayat(bimbinganList) {
+      const container = document.getElementById('riwayatBimbingan');
+      container.innerHTML = '';
+      if (bimbinganList.length === 0) {
+        container.innerHTML = `<p class="text-gray-500 text-center">Belum ada riwayat bimbingan.</p>`;
+        return;
+      }
+      
+      const statusColors = {
+        "Selesai": "border-green-400",
+        "Berlangsung": "border-yellow-400",
+        "Baru": "border-blue-400"
+      };
+      
+      // Urutkan berdasarkan tanggal (dari Firestore Timestamp)
+      bimbinganList.sort((a, b) => b.tanggal.seconds - a.tanggal.seconds);
+
+      bimbinganList.forEach(item => {
+        const statusBadge = getStatusBadge(item.status);
+        const borderColor = statusColors[item.status] || "border-gray-400";
+        // Ubah Firestore Timestamp ke Date
+        const tgl = item.tanggal.toDate().toLocaleDateString('id-ID', { day: '2-digit', month: 'long', year: 'numeric'});
+        
+        const riwayatItem = `
+          <div class="border-l-4 ${borderColor} pl-4 py-2">
+            <div class="flex justify-between items-start">
+              <div>
+                <p class="font-semibold text-gray-800">${item.namaSiswa} - ${item.jenis}</p>
+                <p class="text-sm text-gray-600">${item.deskripsi}</p>
+                <p class="text-xs text-gray-500">${tgl}</p>
+              </div>
+              <div class="flex items-center space-x-2 flex-shrink-0 ml-4">
+                ${statusBadge}
+                <button onclick="editBimbingan('${item.id}')" class="text-yellow-600 hover:text-yellow-800" title="Edit Bimbingan">✏️</button>
+                <button onclick="hapusBimbingan('${item.id}', '${item.namaSiswa}')" class="text-red-600 hover:text-red-800" title="Hapus Bimbingan">🗑️</button>
+              </div>
+            </div>
+          </div>
+        `;
+        container.innerHTML += riwayatItem;
+      });
+    }
+    
+    function updateSiswaDropdowns(siswaList) {
+      const selects = [
+        document.getElementById('siswaSelectBimbingan'),
+        document.getElementById('siswaSelectPDF')
+      ];
+      
+      selects.forEach(select => {
+        if (!select) return;
+        const firstOption = select.options[0];
+        select.innerHTML = '';
+        select.appendChild(firstOption);
+        
+        siswaList.forEach(siswa => {
+          // Simpan ID siswa di value
+          select.innerHTML += `<option value="${siswa.id}">${siswa.nama} (${siswa.kelas})</option>`;
+        });
+      });
+    }
+    
+    // --- FUNGSI UPDATE DASHBOARD (Dipecah agar reaktif) ---
+    
+    function updateDashboardStatsSiswa(siswaList) {
+      document.getElementById('totalSiswa').textContent = siswaList.length;
+
+      let selesai = 0;
+      let perlu = 0;
+      siswaList.forEach(s => {
+        if (s.status === 'Selesai') selesai++;
+        if (s.status === 'Perlu Bimbingan' || s.status === 'Berlangsung') perlu++;
+      });
+      document.getElementById('bimbinganSelesai').textContent = selesai;
+      document.getElementById('perluTindakLanjut').textContent = perlu;
+    }
+    
+    function updateDashboardStatsBimbingan(bimbinganList) {
+      let akademik = 0, pribadi = 0, sosial = 0, karir = 0;
+      bimbinganList.forEach(b => {
+        if (b.jenis === 'Bimbingan Akademik') akademik++;
+        if (b.jenis === 'Bimbingan Pribadi') pribadi++;
+        if (b.jenis === 'Bimbingan Sosial') sosial++;
+        if (b.jenis === 'Bimbingan Karir') karir++;
+      });
+      document.getElementById('laporanAkademik').textContent = akademik;
+      document.getElementById('laporanPribadi').textContent = pribadi;
+      document.getElementById('laporanSosial').textContent = sosial;
+      document.getElementById('laporanKarir').textContent = karir;
+    }
+
+    // --- FUNGSI CRUD (Create, Read, Update, Delete) DENGAN FIREBASE ---
+
+    // Tambah Siswa (Create)
+    window.simpanSiswaBaru = async function(event) {
+      event.preventDefault();
+      if (!isAuthReady) {
+          showCustomAlert('❌ Database belum siap. Coba lagi.', 'Error');
+          return;
+      }
+      
+      const formData = new FormData(event.target);
+      const newSiswa = {
+        nama: formData.get('nama'),
+        nis: formData.get('nis'),
+        nisn: formData.get('nisn') || null,
+        kelas: formData.get('kelas'),
+        namaOrtu: formData.get('namaOrtu'),
+        pekerjaanOrtu: formData.get('pekerjaanOrtu') || null,
+        tempatLahir: formData.get('tempatLahir') || null,
+        tanggalLahir: formData.get('tanggalLahir') || null,
+        citaCita: formData.get('citaCita') || null,
+        hpSiswa: formData.get('hpSiswa') || null,
+        hpOrtu: formData.get('hpOrtu'),
+        status: 'Baru'
+      };
+      
+      try {
+          // Validasi NIS unik di Firestore
+          const q = query(siswaCollection, where("nis", "==", newSiswa.nis));
+          const querySnapshot = await getDocs(q);
+          if (!querySnapshot.empty) {
+              showCustomAlert('❌ Gagal! NIS sudah terdaftar untuk siswa lain.', 'Error');
+              return;
+          }
+          
+          await addDoc(siswaCollection, newSiswa);
+          // onSnapshot akan otomatis me-render ulang tabel
+          closeModal('modalTambahSiswa');
+          showCustomAlert('✅ Siswa baru berhasil disimpan ke cloud.');
+      
+      } catch (error) {
+          console.error("Error adding siswa: ", error);
+          showCustomAlert('❌ Gagal menyimpan siswa ke cloud.', 'Error');
+      }
+    }
+
+    // Lihat Detail Siswa (Read)
+    window.lihatDetailSiswa = async function(id) {
+        try {
+            const docRef = doc(db, `${siswaCollection.path}/${id}`);
+            const docSnap = await getDoc(docRef);
+            
+            if (docSnap.exists()) {
+                const siswa = docSnap.data();
+                const tglLahir = siswa.tanggalLahir ? new Date(siswa.tanggalLahir).toLocaleDateString('id-ID') : '-';
+                
+                const content = `
+                    <p><strong>Nama:</strong> ${siswa.nama}</p>
+                    <p><strong>Kelas:</strong> ${siswa.kelas}</p>
+                    <p><strong>NIS:</strong> ${siswa.nis}</p>
+                    <p><strong>NISN:</strong> ${siswa.nisn || '-'}</p>
+                    <p><strong>Tempat, Tgl Lahir:</strong> ${siswa.tempatLahir || '-'}, ${tglLahir}</p>
+                    <p><strong>Nama Ortu:</strong> ${siswa.namaOrtu}</p>
+                    <p><strong>Pekerjaan Ortu:</strong> ${siswa.pekerjaanOrtu || '-'}</p>
+                    <p><strong>No. HP Siswa:</strong> ${siswa.hpSiswa || '-'}</p>
+                    <p><strong>No. HP Ortu:</strong> ${siswa.hpOrtu || '-'}</p>
+                    <p><strong>Cita-cita:</strong> ${siswa.citaCita || '-'}</p>
+                    <p><strong>Status Bimbingan:</strong> ${getStatusBadge(siswa.status)}</p>
+                `;
+                document.getElementById('isiDetailSiswa').innerHTML = content;
+                showModal('modalDetailSiswa');
+            } else {
+                showCustomAlert('❌ Data siswa tidak ditemukan.', 'Error');
+            }
+        } catch (error) {
+            console.error("Error getting detail siswa: ", error);
+            showCustomAlert('❌ Gagal mengambil data siswa.', 'Error');
+        }
+    }
+    
+    // Edit Siswa (Read + Update)
+    window.editSiswa = async function(id) {
+        try {
+            const docRef = doc(db, `${siswaCollection.path}/${id}`);
+            const docSnap = await getDoc(docRef);
+            
+            if (docSnap.exists()) {
+                const siswa = docSnap.data();
+                document.getElementById('editSiswaId').value = id; // Simpan ID
+                document.getElementById('editNama').value = siswa.nama;
+                document.getElementById('editNis').value = siswa.nis;
+                document.getElementById('editNisn').value = siswa.nisn || '';
+                document.getElementById('editKelas').value = siswa.kelas;
+                document.getElementById('editNamaOrtu').value = siswa.namaOrtu;
+                document.getElementById('editPekerjaanOrtu').value = siswa.pekerjaanOrtu || '';
+                document.getElementById('editTempatLahir').value = siswa.tempatLahir || '';
+                document.getElementById('editTanggalLahir').value = siswa.tanggalLahir || ''; // PERBAIKAN: Menghapus _
+                document.getElementById('editCitaCita').value = siswa.citaCita || '';
+                document.getElementById('editHpSiswa').value = siswa.hpSiswa || '';
+                document.getElementById('editHpOrtu').value = siswa.hpOrtu || '';
+                document.getElementById('editStatus').value = siswa.status;
+                
+                showModal('modalEditSiswa');
+            } else {
+                showCustomAlert('❌ Data siswa tidak ditemukan.', 'Error');
+            }
+        } catch (error) {
+            console.error("Error getting detail siswa: ", error);
+        }
+    }
+    
+    // Simpan Edit Siswa (Update)
+    window.simpanEditSiswa = async function(event) {
+        event.preventDefault();
+        const formData = new FormData(event.target);
+        const id = formData.get('siswaId');
+        
+        const updatedSiswa = {
+            nama: formData.get('nama'),
+            nis: formData.get('nis'),
+            nisn: formData.get('nisn') || null,
+            kelas: formData.get('kelas'),
+            namaOrtu: formData.get('namaOrtu'),
+            pekerjaanOrtu: formData.get('pekerjaanOrtu') || null,
+            tempatLahir: formData.get('tempatLahir') || null,
+            tanggalLahir: formData.get('tanggalLahir') || null,
+            citaCita: formData.get('citaCita') || null,
+            hpSiswa: formData.get('hpSiswa') || null,
+            hpOrtu: formData.get('hpOrtu'),
+            status: formData.get('status')
+        };
+        
+        try {
+            // Validasi NIS unik (kecuali untuk diri sendiri)
+            const q = query(siswaCollection, where("nis", "==", updatedSiswa.nis));
+            const querySnapshot = await getDocs(q);
+            let isDuplicate = false;
+            querySnapshot.forEach((doc) => {
+                if (doc.id !== id) {
+                    isDuplicate = true;
+                }
+            });
+            
+            if (isDuplicate) {
+                showCustomAlert('❌ Gagal! NIS sudah terdaftar untuk siswa lain.', 'Error');
+                return;
+            }
+            
+            const docRef = doc(db, `${siswaCollection.path}/${id}`);
+            await updateDoc(docRef, updatedSiswa);
+            
+            closeModal('modalEditSiswa');
+            showCustomAlert('✏️ Data siswa berhasil diperbarui di cloud.');
+            
+        } catch (error) {
+            console.error("Error updating siswa: ", error);
+            showCustomAlert('❌ Gagal memperbarui data siswa.', 'Error');
+        }
+    }
+
+    // Hapus Siswa (Delete)
+    window.hapusSiswa = function(id, nama) {
+        showCustomConfirm(
+            `Apakah Anda yakin ingin menghapus data siswa bernama "${nama}"? Data bimbingan terkait juga akan terhapus. Tindakan ini permanen.`,
+            "Konfirmasi Hapus Siswa",
+            async () => {
+                try {
+                    // Hapus dokumen siswa
+                    await deleteDoc(doc(db, `${siswaCollection.path}/${id}`));
+                    
+                    // Hapus data bimbingan terkait
+                    const q = query(bimbinganCollection, where("siswaId", "==", id));
+                    const bimbinganDocs = await getDocs(q);
+                    const batch = writeBatch(db);
+                    bimbinganDocs.forEach((doc) => {
+                        batch.delete(doc.ref);
+                    });
+                    await batch.commit();
+
+                    showCustomAlert('🗑️ Siswa dan data bimbingan terkait berhasil dihapus dari cloud.');
+                    // onSnapshot akan otomatis update UI
+                } catch (error) {
+                    console.error("Error deleting siswa: ", error);
+                    showCustomAlert('❌ Gagal menghapus siswa.', 'Error');
+                }
+            }
+        );
+    }
+    
+    // --- FUNGSI BIMBINGAN (dengan Firebase) ---
+    
+    window.simpanBimbingan = async function(event) {
+        event.preventDefault();
+        const formData = new FormData(event.target);
+        
+        const siswaId = formData.get('namaSiswa'); // Ini sekarang adalah ID siswa
+        const jenisLayanan = formData.get('jenisLayanan');
+        const deskripsi = formData.get('deskripsi');
+        const tindakLanjut = formData.get('tindakLanjut');
+        const tanggalAgenda = formData.get('tanggalAgenda');
+        const waktuAgenda = formData.get('waktuAgenda');
+
+        if (!siswaId || !jenisLayanan || !deskripsi || !tindakLanjut) {
+            showCustomAlert('❌ Mohon lengkapi semua field yang diperlukan!', 'Error');
+            return;
+        }
+        
+        // Dapatkan nama siswa dari dropdown untuk disimpan
+        const select = document.getElementById('siswaSelectBimbingan');
+        const namaSiswa = select.options[select.selectedIndex].text.split(' (')[0];
+
+        try {
+            // Simpan Bimbingan
+            const newBimbingan = {
+                siswaId: siswaId, // Simpan ID untuk referensi
+                namaSiswa: namaSiswa, // Simpan nama untuk tampilan
+                jenis: jenisLayanan,
+                deskripsi: deskripsi,
+                tindakLanjut: tindakLanjut,
+                tanggal: Timestamp.now(), // Gunakan timestamp Firestore
+                status: 'Berlangsung'
+            };
+            await addDoc(bimbinganCollection, newBimbingan);
+            
+            // Simpan Agenda (jika diisi)
+            if (tanggalAgenda && waktuAgenda) {
+                const newAgenda = {
+                    siswaId: siswaId,
+                    namaSiswa: namaSiswa,
+                    jenis: jenisLayanan,
+                    deskripsi: `Tindak lanjut: ${tindakLanjut.substring(0, 30)}...`,
+                    tanggal: tanggalAgenda,
+                    waktu: waktuAgenda,
+                    status: "pending"
+                };
+                await addDoc(agendaCollection, newAgenda);
+            }
+            
+            // Update status siswa
+            const siswaDocRef = doc(db, `${siswaCollection.path}/${siswaId}`);
+            const siswaSnap = await getDoc(siswaDocRef);
+            if (siswaSnap.exists() && siswaSnap.data().status !== 'Selesai') {
+                 await updateDoc(siswaDocRef, { status: 'Berlangsung' });
+            }
+            
+            event.target.reset();
+            document.getElementById('jenisLayanan').value = '';
+            
+            showCustomAlert(`✅ Data bimbingan berhasil disimpan ke cloud!`);
+        } catch (error) {
+            console.error("Error saving bimbingan: ", error);
+            showCustomAlert('❌ Gagal menyimpan bimbingan ke cloud.', 'Error');
+        }
+    }
+
+    // --- FUNGSI EDIT/HAPUS BIMBINGAN (dengan Firebase) ---
+
+    window.editBimbingan = async function(id) {
+        try {
+            const docRef = doc(db, `${bimbinganCollection.path}/${id}`);
+            const docSnap = await getDoc(docRef);
+            
+            if (docSnap.exists()) {
+                const bimbingan = docSnap.data();
+                document.getElementById('editBimbinganId').value = id;
+                document.getElementById('editBimbinganNamaSiswa').value = bimbingan.namaSiswa;
+                document.getElementById('editJenisLayanan').value = bimbingan.jenis;
+                document.getElementById('editDeskripsi').value = bimbingan.deskripsi;
+                document.getElementById('editTindakLanjut').value = bimbingan.tindakLanjut;
+                document.getElementById('editStatusBimbingan').value = bimbingan.status;
+                showModal('modalEditBimbingan');
+            } else {
+                showCustomAlert('❌ Data bimbingan tidak ditemukan.', 'Error');
+            }
+        } catch (error) {
+            console.error("Error getting bimbingan: ", error);
+        }
+    }
+
+    window.simpanEditBimbingan = async function(event) {
+        event.preventDefault();
+        const formData = new FormData(event.target);
+        const id = formData.get('bimbinganId');
+        
+        const updatedBimbingan = {
+            jenis: formData.get('jenisLayanan'),
+            deskripsi: formData.get('deskripsi'),
+            tindakLanjut: formData.get('tindakLanjut'),
+            status: formData.get('status')
+        };
+        
+        try {
+            const docRef = doc(db, `${bimbinganCollection.path}/${id}`);
+            await updateDoc(docRef, updatedBimbingan);
+            closeModal('modalEditBimbingan');
+            showCustomAlert('✅ Data bimbingan berhasil diperbarui di cloud.');
+        } catch (error) {
+            console.error("Error updating bimbingan: ", error);
+            showCustomAlert('❌ Gagal memperbarui bimbingan.', 'Error');
+        }
+    }
+
+    window.hapusBimbingan = function(id, namaSiswa) {
+        showCustomConfirm(
+            `Apakah Anda yakin ingin menghapus riwayat bimbingan untuk "${namaSiswa}"?`,
+            "Konfirmasi Hapus Bimbingan",
+            async () => {
+                try {
+                    await deleteDoc(doc(db, `${bimbinganCollection.path}/${id}`));
+                    showCustomAlert('🗑️ Riwayat bimbingan berhasil dihapus dari cloud.');
+                } catch (error) {
+                    console.error("Error deleting bimbingan: ", error);
+                    showCustomAlert('❌ Gagal menghapus bimbingan.', 'Error');
+                }
+            }
+        );
+    }
+    
+    // --- FUNGSI LAPORAN & EKSPOR (dengan Firebase) ---
+
+    // Ambil data siswa dari Firestore
+    async function getSiswaList() {
+        const snapshot = await getDocs(siswaCollection);
+        let siswaList = [];
+        snapshot.forEach(doc => siswaList.push({ id: doc.id, ...doc.data() }));
+        return siswaList;
+    }
+    
+    // Ambil data bimbingan dari Firestore
+    async function getBimbinganList() {
+        const snapshot = await getDocs(bimbinganCollection);
+        let bimbinganList = [];
+        snapshot.forEach(doc => bimbinganList.push({ id: doc.id, ...doc.data() }));
+        return bimbinganList;
+    }
+
+    window.prosesCetakLaporanGlobal = async function(event) {
+        event.preventDefault();
+        const bulanLaporan = document.getElementById('bulanLaporanGlobal').value; // YYYY-MM
+        if (!bulanLaporan) return showCustomAlert('❌ Mohon pilih bulan laporan.', 'Error');
+        
+        const [tahun, bulan] = bulanLaporan.split('-').map(Number);
+        
+        try {
+            const allBimbingan = await getBimbinganList();
+            const allSiswa = await getSiswaList();
+            
+            // Filter bimbingan
+            const bimbinganBulanIni = allBimbingan.filter(b => {
+                const tglBimbingan = b.tanggal.toDate(); // Konversi Timestamp
+                return tglBimbingan.getFullYear() === tahun &&
+                       (tglBimbingan.getMonth() + 1) === bulan;
+            });
+            
+            let total = bimbinganBulanIni.length;
+            let akademik = 0, pribadi = 0, sosial = 0, karir = 0;
+            bimbinganBulanIni.forEach(b => {
+                if (b.jenis === 'Bimbingan Akademik') akademik++;
+                if (b.jenis === 'Bimbingan Pribadi') pribadi++;
+                if (b.jenis === 'Bimbingan Sosial') sosial++;
+                if (b.jenis === 'Bimbingan Karir') karir++;
+            });
+
+            const pdfDoc = new jsPDF(); // PERBAIKAN: Mengganti nama variabel 'doc' menjadi 'pdfDoc'
+            
+            pdfDoc.setFontSize(16); // PERBAIKAN: 'doc' -> 'pdfDoc'
+            pdfDoc.setFont("helvetica", "bold"); // PERBAIKAN: 'doc' -> 'pdfDoc'
+            pdfDoc.text("LAPORAN GLOBAL BIMBINGAN GURU WALI", 105, 20, { align: 'center' }); // PERBAIKAN: 'doc' -> 'pdfDoc'
+            
+            pdfDoc.setFontSize(12); // PERBAIKAN: 'doc' -> 'pdfDoc'
+            pdfDoc.setFont("helvetica", "normal"); // PERBAIKAN: 'doc' -> 'pdfDoc'
+            const namaBulan = new Date(bulanLaporan + '-02').toLocaleDateString('id-ID', { month: 'long', year: 'numeric' });
+            pdfDoc.text(`Bulan: ${namaBulan}`, 105, 27, { align: 'center' }); // PERBAIKAN: 'doc' -> 'pdfDoc'
+            
+            pdfDoc.text(document.getElementById('namaSekolah').textContent, 20, 40); // PERBAIKAN: 'doc' -> 'pdfDoc'
+            pdfDoc.text(`Guru Wali: ${currentSettings.namaGuruWali}`, 20, 45); // PERBAIKAN: 'doc' -> 'pdfDoc'
+            pdfDoc.text(`Tahun Ajaran: ${currentSettings.tahunAjaran}`, 20, 50); // PERBAIKAN: 'doc' -> 'pdfDoc'
+            pdfDoc.setLineWidth(0.5); // PERBAIKAN: 'doc' -> 'pdfDoc'
+            pdfDoc.line(20, 55, 190, 55); // PERBAIKAN: 'doc' -> 'pdfDoc'
+
+            pdfDoc.setFontSize(10); // PERBAIKAN: 'doc' -> 'pdfDoc'
+            pdfDoc.text(`Total Siswa Binaan   : ${allSiswa.length} siswa`, 20, 72); // PERBAIKAN: 'doc' -> 'pdfDoc'
+            pdfDoc.text(`Total Bimbingan      : ${total} kasus`, 20, 77); // PERBAIKAN: 'doc' -> 'pdfDoc'
+            pdfDoc.text(`   - Akademik : ${akademik} kasus`, 25, 82); // PERBAIKAN: 'doc' -> 'pdfDoc'
+            // ... (sisa statistik) ...
+
+            const tableBody = bimbinganBulanIni.map((b, i) => {
+                const siswa = allSiswa.find(s => s.id === b.siswaId);
+                const kelasSiswa = siswa ? siswa.kelas : 'N/A';
+                return [
+                    i + 1,
+                    b.tanggal.toDate().toLocaleDateString('id-ID'),
+                    b.namaSiswa,
+                    kelasSiswa,
+                    b.jenis,
+                    b.deskripsi,
+                    b.status
+                ];
+            });
+            
+            if (bimbinganBulanIni.length > 0) {
+                pdfDoc.autoTable({ // PERBAIKAN: 'doc' -> 'pdfDoc'
+                    startY: 115,
+                    head: [['No', 'Tanggal', 'Nama Siswa', 'Kelas', 'Jenis', 'Deskripsi', 'Status']],
+                    body: tableBody,
+                    // ... (styling sama seperti sebelumnya) ...
+                });
+            } else {
+                 pdfDoc.text("Tidak ada data bimbingan pada bulan yang dipilih.", 20, 120); // PERBAIKAN: 'doc' -> 'pdfDoc'
+            }
+            
+            // ... (Kode jsPDF untuk footer/tanda tangan, sama seperti sebelumnya) ...
+            const finalY = pdfDoc.autoTable.previous ? pdfDoc.autoTable.previous.finalY : 130; // PERBAIKAN: 'doc' -> 'pdfDoc'
+            const ttdY = finalY + 20 > 240 ? 240 : finalY + 20;
+            const todayStr = new Date().toLocaleDateString('id-ID', { day: '2-digit', month: 'long', year: 'numeric' });
+            pdfDoc.text(`Panggul, ${todayStr}`, 130, ttdY); // PERBAIKAN: 'doc' -> 'pdfDoc'
+            pdfDoc.text("Guru Wali,", 130, ttdY + 5); // PERBAIKAN: 'doc' -> 'pdfDoc'
+            pdfDoc.text(currentSettings.namaGuruWali, 130, ttdY + 25); // PERBAIKAN: 'doc' -> 'pdfDoc'
+            const nipText = currentSettings.nipGuruWali ? `(NIP: ${currentSettings.nipGuruWali})` : `(NIP: ................................)`;
+            pdfDoc.text(nipText, 130, ttdY + 30); // PERBAIKAN: 'doc' -> 'pdfDoc'
+            
+            // pdfDoc.save(`Laporan_Global_Bimbingan_${bulanLaporan}.pdf`); // PERBAIKAN: 'doc' -> 'pdfDoc'
+            
+            // --- PERUBAHAN DIMULAI: Ganti .save() dengan Print Preview ---
+            const pdfDataUri = pdfDoc.output('datauristring');
+            const previewWindow = window.open();
+            if (previewWindow) {
+                previewWindow.document.write('<html><head><title>Print Preview - Laporan Global</title></head><body style="margin:0; padding:0; overflow:hidden;"><iframe src="' + pdfDataUri + '" style="width:100%; height:100%; border:none;"></iframe></body></html>');
+            } else {
+                showCustomAlert('❌ Gagal membuka print preview. Pastikan pop-up diizinkan oleh browser Anda.', 'Error');
+            }
+            // --- PERUBAHAN SELESAI ---
+
+            closeModal('modalLaporanGlobal');
+            
+        } catch (error) {
+            console.error("Error generating global PDF: ", error);
+            showCustomAlert('❌ Gagal membuat laporan global.', 'Error');
+        }
+    }
+
+    window.prosesCetakPDF = async function(event) {
+        event.preventDefault();
+        const siswaId = document.getElementById('siswaSelectPDF').value;
+        const bulanLaporan = document.getElementById('bulanLaporan').value; // YYYY-MM
+        
+        if (!siswaId || !bulanLaporan) return showCustomAlert('❌ Mohon pilih siswa dan bulan.', 'Error');
+        
+        const [tahun, bulan] = bulanLaporan.split('-').map(Number);
+        
+        try {
+            // Ambil data siswa
+            // Perhatikan penggunaan 'doc' di sini adalah fungsi dari Firebase
+            const siswaDoc = await getDoc(doc(db, `${siswaCollection.path}/${siswaId}`));
+            if (!siswaDoc.exists()) return showCustomAlert('❌ Siswa tidak ditemukan.', 'Error');
+            const siswa = siswaDoc.data();
+            
+            // Ambil data bimbingan
+            const allBimbingan = await getBimbinganList();
+            
+            // Filter bimbingan
+            const bimbinganBulanIni = allBimbingan.filter(b => {
+                const tglBimbingan = b.tanggal.toDate();
+                return b.siswaId === siswaId &&
+                       tglBimbingan.getFullYear() === tahun &&
+                       (tglBimbingan.getMonth() + 1) === bulan;
+            });
+            
+            const pdfDoc = new jsPDF(); // PERBAIKAN: Mengganti nama variabel 'doc' menjadi 'pdfDoc'
+            
+            pdfDoc.setFontSize(16); // PERBAIKAN: 'doc' -> 'pdfDoc'
+            pdfDoc.setFont("helvetica", "bold"); // PERBAIKAN: 'doc' -> 'pdfDoc'
+            pdfDoc.text("LAPORAN BIMBINGAN SISWA", 105, 20, { align: 'center' }); // PERBAIKAN: 'doc' -> 'pdfDoc'
+
+            // --- PERUBAHAN DIMULAI: Menambahkan Header Info Guru Wali ---
+            pdfDoc.setFontSize(12); 
+            pdfDoc.setFont("helvetica", "normal"); 
+            const namaBulan = new Date(bulanLaporan + '-02').toLocaleDateString('id-ID', { month: 'long', year: 'numeric' });
+            pdfDoc.text(`Bulan: ${namaBulan}`, 105, 27, { align: 'center' }); 
+
+            pdfDoc.text(document.getElementById('namaSekolah').textContent, 20, 40);
+            pdfDoc.text(`Guru Wali: ${currentSettings.namaGuruWali}`, 20, 45);
+            pdfDoc.text(`Tahun Ajaran: ${currentSettings.tahunAjaran}`, 20, 50);
+            pdfDoc.setLineWidth(0.5);
+            pdfDoc.line(20, 55, 190, 55);
+            // --- PERUBAHAN SELESAI ---
+            
+            pdfDoc.setFontSize(10); // PERBAIKAN: 'doc' -> 'pdfDoc'
+            // Mengatur ulang posisi Y untuk info siswa
+            pdfDoc.text(`Nama Siswa   : ${siswa.nama}`, 20, 65); // PERBAIKAN: Y diubah dari 72
+            pdfDoc.text(`Kelas              : ${siswa.kelas}`, 20, 70); // PERBAIKAN: Y diubah dari 77
+            pdfDoc.text(`NIS / NISN     : ${siswa.nis} / ${siswa.nisn || '-'}`, 20, 75); // PERBAIKAN: Y diubah dari 82
+            pdfDoc.text(`Orang Tua/Wali : ${siswa.namaOrtu}`, 20, 80); // PERBAIKAN: Y diubah dari 87
+            
+            const tableBody = bimbinganBulanIni.map((b, i) => {
+                return [
+                    i + 1,
+                    b.tanggal.toDate().toLocaleDateString('id-ID'),
+                    b.jenis,
+                    b.deskripsi,
+                    b.tindakLanjut,
+                    b.status
+                ];
+            });
+            
+            if (bimbinganBulanIni.length > 0) {
+                pdfDoc.autoTable({ // PERBAIKAN: 'doc' -> 'pdfDoc'
+                    startY: 90, // PERBAIKAN: Y diubah dari 105
+                    head: [['No', 'Tanggal', 'Jenis Layanan', 'Deskripsi', 'Tindak Lanjut', 'Status']],
+                    body: tableBody,
+                    // ... (styling sama seperti sebelumnya) ...
+                });
+            } else {
+                 pdfDoc.text("Tidak ada data bimbingan untuk siswa ini pada bulan yang dipilih.", 20, 110); // PERBAIKAN: 'doc' -> 'pdfDoc'
+            }
+            
+            // --- PERUBAHAN DIMULAI: Menambahkan Legalitas Guru Wali ---
+            const finalY = pdfDoc.autoTable.previous ? pdfDoc.autoTable.previous.finalY : 120; // Sesuaikan Y jika tidak ada tabel
+            const ttdY = finalY + 20 > 240 ? 240 : finalY + 20; // Cek batas halaman
+            const todayStr = new Date().toLocaleDateString('id-ID', { day: '2-digit', month: 'long', year: 'numeric' });
+            pdfDoc.text(`Panggul, ${todayStr}`, 130, ttdY);
+            pdfDoc.text("Guru Wali,", 130, ttdY + 5);
+            pdfDoc.text(currentSettings.namaGuruWali, 130, ttdY + 25);
+            const nipText = currentSettings.nipGuruWali ? `(NIP: ${currentSettings.nipGuruWali})` : `(NIP: ................................)`;
+            pdfDoc.text(nipText, 130, ttdY + 30);
+            // --- PERUBAHAN SELESAI ---
+            
+            // pdfDoc.save(`Laporan_Bimbingan_${siswa.nama.replace(/ /g, '_')}_${bulanLaporan}.pdf`); // PERBAIKAN: 'doc' -> 'pdfDoc'
+            
+            // --- PERUBAHAN DIMULAI: Ganti .save() dengan Print Preview ---
+            const pdfDataUri = pdfDoc.output('datauristring');
+            const previewWindow = window.open();
+            if (previewWindow) {
+                previewWindow.document.write('<html><head><title>Print Preview - ' + siswa.nama + '</title></head><body style="margin:0; padding:0; overflow:hidden;"><iframe src="' + pdfDataUri + '" style="width:100%; height:100%; border:none;"></iframe></body></html>');
+            } else {
+                showCustomAlert('❌ Gagal membuka print preview. Pastikan pop-up diizinkan oleh browser Anda.', 'Error');
+            }
+            // --- PERUBAHAN SELESAI ---
+            
+            closeModal('modalCetakPDF');
+
+        } catch (error) {
+            console.error("Error generating siswa PDF: ", error);
+            showCustomAlert('❌ Gagal membuat laporan siswa.', 'Error');
+        }
+    }
+
+    window.exportData = async function() {
+        try {
+            const siswaList = await getSiswaList();
+            
+            const dataToExport = siswaList.map(s => ({
+                "Nama Siswa": s.nama,
+                "Kelas": s.kelas,
+                "NIS": s.nis,
+                "NISN": s.nisn,
+                "Nama Orang Tua": s.namaOrtu,
+                "Pekerjaan Ortu": s.pekerjaanOrtu,
+                "Tempat Lahir": s.tempatLahir,
+                "Tanggal Lahir": s.tanggalLahir,
+                "Cita-cita": s.citaCita,
+                "HP Siswa": s.hpSiswa,
+                "HP Ortu": s.hpOrtu,
+                "Status": s.status
+            }));
+        
+            const ws = XLSX.utils.json_to_sheet(dataToExport);
+            const wb = XLSX.utils.book_new();
+            XLSX.utils.book_append_sheet(wb, ws, "DataSiswa");
+            
+            XLSX.writeFile(wb, `Export_Data_Siswa_${currentSettings.tahunAjaran.replace('/', '-')}.xlsx`);
+            showCustomAlert('📊 Data siswa berhasil di-export ke file Excel.');
+            
+        } catch (error) {
+            console.error("Error exporting to Excel:", error);
+            showCustomAlert('❌ Terjadi kesalahan saat mengekspor data.', 'Error');
+        }
+    }
+    
+    // --- FUNGSI BARU: IMPORT EXCEL (dengan Firebase) ---
+    
+    window.handleImportFile = function(event) {
+        const file = event.target.files[0];
+        if (!file) return;
+
+        const reader = new FileReader();
+        reader.onload = function(e) {
+            try {
+                const data = e.target.result;
+                const workbook = XLSX.read(data, { type: 'array' });
+                const sheetName = workbook.SheetNames[0];
+                const worksheet = workbook.Sheets[sheetName];
+                const jsonData = XLSX.utils.sheet_to_json(worksheet, { cellDates: true }); 
+
+                showCustomConfirm(
+                    `Anda akan mengimpor ${jsonData.length} data siswa. Apakah Anda yakin ingin melanjutkan?`,
+                    "Konfirmasi Import Excel",
+                    async () => {
+                        // Tampilkan loading
+                        document.getElementById('loadingOverlay').classList.remove('hidden');
+                        document.getElementById('loadingMessage').textContent = 'Mengimpor data siswa...';
+                        
+                        let importedCount = 0;
+                        let skippedCount = 0;
+                        let errors = [];
+                        
+                        // Gunakan Batch Write untuk efisiensi
+                        const batch = writeBatch(db);
+                        
+                        // Ambil semua NIS yang ada untuk validasi duplikat
+                        const q = query(siswaCollection, where("nis", "!=", null));
+                        const snapshot = await getDocs(q);
+                        const existingNis = new Set(snapshot.docs.map(doc => doc.data().nis));
+                        
+                        jsonData.forEach((row, index) => {
+                            const nama = row['Nama Lengkap'];
+                            const nis = row['NIS'] ? String(row['NIS']) : null;
+                            const kelas = row['Kelas'];
+
+                            if (!nama || !nis || !kelas) {
+                                errors.push(`Baris ${index + 2}: Data tidak lengkap.`);
+                                skippedCount++;
+                                return;
+                            }
+                            
+                            if (existingNis.has(nis)) {
+                                errors.push(`Baris ${index + 2}: NIS ${nis} sudah terdaftar.`);
+                                skippedCount++;
+                                return;
+                            }
+                            
+                            // Tambahkan ke set agar tidak duplikat dalam file yang sama
+                            existingNis.add(nis);
+
+                            let tanggalLahirStr = row['Tanggal Lahir'];
+                            if (tanggalLahirStr instanceof Date) {
+                                tanggalLahirStr.setMinutes(tanggalLahirStr.getMinutes() - tanggalLahirStr.getTimezoneOffset());
+                                tanggalLahirStr = tanggalLahirStr.toISOString().split('T')[0];
+                            } else {
+                                tanggalLahirStr = null;
+                            }
+
+                            const newSiswa = {
+                                nama: nama,
+                                nis: nis,
+                                nisn: row['NISN'] ? String(row['NISN']) : null,
+                                kelas: kelas,
+                                namaOrtu: row['Nama Ortu'] || null,
+                                pekerjaanOrtu: row['Pekerjaan Ortu'] || null,
+                                tempatLahir: row['Tempat Lahir'] || null,
+                                tanggalLahir: tanggalLahirStr,
+                                citaCita: row['Cita-cita'] || null,
+                                hpSiswa: row['HP Siswa'] ? String(row['HP Siswa']) : null,
+                                hpOrtu: row['HP Ortu'] ? String(row['HP Ortu']) : null,
+                                status: 'Baru'
+                            };
+                            
+                            // Tambahkan ke batch
+                            const newDocRef = doc(siswaCollection); // Buat referensi dokumen baru
+                            batch.set(newDocRef, newSiswa);
+                            importedCount++;
+                        });
+                        
+                        // Commit batch
+                        await batch.commit();
+                        
+                        document.getElementById('loadingOverlay').classList.add('hidden');
+                        closeModal('modalImportExcel');
+                        
+                        let alertMessage = `✅ Berhasil mengimpor ${importedCount} siswa ke cloud.`;
+                        if (skippedCount > 0) {
+                            alertMessage += ` ${skippedCount} siswa dilewati (data tidak lengkap/NIS duplikat).`;
+                            console.warn("Error saat import Excel:", errors);
+                        }
+                        showCustomAlert(alertMessage, 'Import Selesai');
+                    }
+                );
+
+            } catch (error) {
+                console.error("Error parsing Excel file:", error);
+                    showCustomAlert('❌ Gagal memproses file Excel.', 'Error');
+            }
+        };
+        reader.readAsArrayBuffer(file);
+    }
+    
+    // --- Salinan JS dari file asli untuk fungsi UI yang tidak terkait Firebase ---
+    // --- DAFTAR KELAS ---
+    const daftarKelas = [];
+    ['X', 'XI', 'XII'].forEach(tingkat => {
+        for (let i = 1; i <= 9; i++) {
+            daftarKelas.push(`${tingkat} ${i}`);
+        }
+    });
+
+    // --- INISIALISASI APLIKASI (UI) ---
+    document.addEventListener('DOMContentLoaded', function() {
+      updateCurrentDate();
+      populateKelasDropdowns();
+      
+      // Set default bulan di modal
+      try {
+        document.getElementById('bulanLaporan').value = new Date().toISOString().slice(0, 7);
+        document.getElementById('bulanLaporanGlobal').value = new Date().toISOString().slice(0, 7);
+      } catch(e) { console.error(e); }
+
+      showSection('dashboard');
+
+      // Listener untuk custom alert
+      document.getElementById('customAlertOk').addEventListener('click', () => closeModal('modalCustomAlert'));
+      document.getElementById('customConfirmCancel').addEventListener('click', () => closeModal('modalCustomAlert'));
+      
+      // Listener untuk upload logo
+      document.getElementById('logoSekolah').addEventListener('click', () => document.getElementById('uploadLogo').click());
+    });
+
+    // --- FUNGSI RENDER (UI Helpers) ---
+    
+    function populateKelasDropdowns() {
+        const selects = [document.getElementById('tambahKelas'), document.getElementById('editKelas')];
+        selects.forEach(select => {
+            if (!select) return;
+            const firstOption = select.options[0];
+            select.innerHTML = '';
+            select.appendChild(firstOption);
+            daftarKelas.forEach(kelas => {
+                select.innerHTML += `<option value="${kelas}">${kelas}</option>`;
+            });
+        });
+    }
+
+    function getStatusBadge(status) {
+      switch (status) {
+        case 'Selesai':
+          return `<span class="bg-green-100 text-green-800 px-2 py-1 rounded-full text-xs">${status}</span>`;
+        case 'Perlu Bimbingan':
+          return `<span class="bg-yellow-100 text-yellow-800 px-2 py-1 rounded-full text-xs">${status}</span>`;
+        case 'Berlangsung':
+          return `<span class="bg-orange-100 text-orange-800 px-2 py-1 rounded-full text-xs">${status}</span>`;
+        case 'Baru':
+        default:
+          return `<span class="bg-blue-100 text-blue-800 px-2 py-1 rounded-full text-xs">${status}</span>`;
+      }
+    }
+    
+    // --- FUNGSI UTILITAS (UI) ---
+    function updateCurrentDate() {
+      const now = new Date();
+      const options = { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' };
+      document.getElementById('currentDate').textContent = now.toLocaleDateString('id-ID', options);
+    }
+
+    window.showSection = function(sectionName) {
+      document.querySelectorAll('.section').forEach(section => section.classList.add('hidden'));
+      const activeSection = document.getElementById(sectionName);
+      activeSection.classList.remove('hidden');
+      activeSection.classList.add('fade-in');
+
+      document.querySelectorAll('.nav-btn').forEach(btn => btn.classList.remove('ring-4', 'ring-offset-2', 'ring-indigo-400'));
+      const activeButton = document.querySelector(`button[onclick="showSection('${sectionName}')"]`);
+      if (activeButton) {
+        activeButton.classList.add('ring-4', 'ring-offset-2', 'ring-indigo-400');
+      }
+    }
+
+    window.showModal = function(modalId) {
+      document.getElementById(modalId).classList.remove('hidden');
+      document.getElementById(modalId).classList.add('flex');
+    }
+
+    window.closeModal = function(modalId) {
+      document.getElementById(modalId).classList.add('hidden');
+      document.getElementById(modalId).classList.remove('flex');
+    }
+    
+    let confirmCallback = null;
+    
+    window.showCustomAlert = function(message, title = "Notifikasi") {
+        document.getElementById('customAlertTitle').textContent = title;
+        document.getElementById('customAlertMessage').textContent = message;
+        document.getElementById('customAlertButtons').classList.remove('hidden');
+        document.getElementById('customConfirmButtons').classList.add('hidden');
+        showModal('modalCustomAlert');
+    }
+
+    window.showCustomConfirm = function(message, title = "Konfirmasi", onConfirm) {
+        document.getElementById('customAlertTitle').textContent = title;
+        document.getElementById('customAlertMessage').textContent = message;
+        document.getElementById('customAlertButtons').classList.add('hidden');
+        document.getElementById('customConfirmButtons').classList.remove('hidden');
+
+        confirmCallback = onConfirm;
+        
+        const confirmOkBtn = document.getElementById('customConfirmOk');
+        const newConfirmOkBtn = confirmOkBtn.cloneNode(true);
+        confirmOkBtn.parentNode.replaceChild(newConfirmOkBtn, confirmOkBtn);
+        
+        newConfirmOkBtn.addEventListener('click', () => {
+            if (confirmCallback) confirmCallback();
+            closeModal('modalCustomAlert');
+        });
+        
+        showModal('modalCustomAlert');
+    }
+
+    // --- FUNGSI MODAL & FORM (UI Toggles) ---
+
+    window.showSettingTahun = function() {
+      // Isi form dari data 'currentSettings' yang sudah dimuat
+      // Variabel 'currentSettings' sekarang dapat diakses karena berada di scope yang sama
+      document.getElementById('inputNamaGuruWali').value = currentSettings.namaGuruWali === "Belum Diatur" ? "" : currentSettings.namaGuruWali;
+      document.getElementById('inputNipGuruWali').value = currentSettings.nipGuruWali || "";
+      document.getElementById('selectTahunAjaran').value = currentSettings.tahunAjaran || "2025/2026";
+      const semesterInput = document.querySelector(`input[name="semester"][value="${currentSettings.semester || '1'}"]`);
+      if(semesterInput) semesterInput.checked = true;
+      
+      showModal('modalSettingTahun');
+    }
+
+    window.showAddSiswaForm = function() {
+      document.getElementById('formTambahSiswa').reset();
+      showModal('modalTambahSiswa');
+    }
+    
+    window.pilihLayanan = function(jenis) {
+      document.getElementById('jenisLayanan').value = jenis;
+      const buttons = document.querySelectorAll('#bimbingan button[onclick^="pilihLayanan"]');
+      buttons.forEach(btn => btn.classList.remove('ring-2', 'ring-blue-400', 'bg-blue-100'));
+      const selectedButton = Array.from(buttons).find(btn => btn.innerText.includes(jenis));
+      if(selectedButton) {
+        selectedButton.classList.add('ring-2', 'ring-blue-400', 'bg-blue-100');
+      }
+    }
+
+    // --- FUNGSI LAPORAN (UI Toggles) ---
+    window.mulaiKonseling = function(id, nama) {
+      document.getElementById('konselingTitle').textContent = `💬 Konseling: ${nama}`;
+      const chatBox = document.getElementById('chatBox');
+      chatBox.innerHTML = `<div class="text-center text-sm text-gray-500">Mulai sesi konseling demo dengan ${nama}...</div>`;
+      showModal('modalKonseling');
+    }
+
+    window.kirimPesan = function(event) {
+        event.preventDefault();
+        const input = document.getElementById('chatInput');
+        const chatBox = document.getElementById('chatBox');
+        const message = input.value.trim();
+        if (message === '') return;
+
+        const guruMessage = `
+            <div class="flex justify-end">
+                <div class="bg-blue-100 text-blue-800 p-3 rounded-lg max-w-xs">
+                    <p class="font-semibold text-sm">Anda</p>
+                    <p>${message}</p>
+                </div>
+            </div>`;
+        chatBox.innerHTML += guruMessage;
+        input.value = '';
+        chatBox.scrollTop = chatBox.scrollHeight;
+
+        setTimeout(() => {
+            const siswaMessage = `
+                <div class="flex justify-start">
+                    <div class="bg-gray-100 text-gray-800 p-3 rounded-lg max-w-xs">
+                        <p class="font-semibold text-sm">Siswa (Demo)</p>
+                        <p>Baik, Pak/Bu. Saya mengerti.</p>
+                    </div>
+                </div>`;
+            chatBox.innerHTML += siswaMessage;
+            chatBox.scrollTop = chatBox.scrollHeight;
+        }, 1500);
+    }
+
+    window.generateLaporan = function() {
+      showModal('modalLaporanGlobal');
+    }
+    
+    window.showModalCetakPDF = function() {
+        showModal('modalCetakPDF');
+    }
+
+    window.showImportExcel = function() {
+        document.getElementById('fileExcelSiswa').value = null;
+        showModal('modalImportExcel');
+    }
+
+    // Inisialisasi jsPDF
+    const { jsPDF } = window.jspdf;
+  </script>
+
+  <!-- Salinan JS dari file asli untuk fungsi UI yang tidak terkait Firebase -->
+  <!-- BLOK <script> KEDUA DIHAPUS KARENA SUDAH DIGABUNG KE ATAS -->
+
+</head>
+<body class="bg-gradient-to-br from-blue-50 to-indigo-100 min-h-screen font-sans">
+
+  <!-- Loading Overlay -->
+  <div id="loadingOverlay" class="fixed inset-0 bg-white bg-opacity-90 flex items-center justify-center z-[999]">
+    <div class="text-center">
+      <div class="animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-600 mx-auto"></div>
+      <p id="loadingMessage" class="text-indigo-600 font-semibold mt-4">Menghubungkan ke database...</p>
+    </div>
+  </div>
+
+  <div class="container mx-auto px-4 py-6">
+    <!-- Header -->
+    <div class="bg-white rounded-xl shadow-lg p-6 mb-6">
+      <div class="flex flex-col sm:flex-row items-start sm:items-center justify-between">
+        
+        <!-- Bagian Kiri: Logo + Nama Sekolah -->
+        <div class="flex items-center space-x-4">
+          <img id="logoSekolah" src="https://placehold.co/60x60/e0e7ff/4f46e5?text=Logo" alt="Logo Sekolah" class="h-16 w-16 rounded-full object-cover border-2 border-indigo-200 cursor-pointer" title="Klik untuk ganti logo">
+          <!-- Input file tersembunyi, sekarang terhubung ke fungsi Firebase -->
+          <input type="file" id="uploadLogo" class="hidden" accept="image/*" onchange="handleLogoUpload(event)">
+          <div>
+            <h1 class="text-2xl lg:text-3xl font-bold text-gray-800">📚 Aplikasi Bimbingan Guru Wali</h1>
+            <p class="text-gray-600 mt-2 font-semibold" id="namaSekolah">SMA Negeri 1 Panggul</p>
+          </div>
+        </div>
+
+        <!-- Bagian Kanan: Info Guru -->
+        <div class="text-left sm:text-right mt-4 sm:mt-0 space-y-2">
+          <div class="flex items-center justify-start sm:justify-end space-x-4">
+            <div>
+              <p class="text-sm text-gray-500">Guru Wali</p>
+              <span id="namaGuruWali" class="text-sm font-semibold text-indigo-600">Memuat...</span>
+            </div>
+            <div class="flex items-center justify-start sm:justify-end space-x-2">
+              <p class="text-sm text-gray-500">Tahun Ajaran</p>
+              <span id="tahunAjaran" class="text-sm font-semibold text-indigo-600">Memuat...</span>
+              <!-- Tombol ini sekarang memanggil fungsi UI -->
+              <button onclick="showSettingTahun()" class="text-gray-400 hover:text-indigo-600 transition-colors" title="Ubah Tahun Ajaran">
+                <svg xmlns="http://www.w3.org/2000/svg" class="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
+                  <path fill-rule="evenodd" d="M11.49 3.17c-.38-1.56-2.6-1.56-2.98 0L8.21 5.15c-.5.38-1.02.7-1.58 1.02l-1.99.3c-1.57.23-2.26 2.18-1.04 3.21l1.45 1.25c.4.34.7.79.9 1.28l.38 1.99c.23 1.57 2.18 2.26 3.21 1.04l1.25-1.45c.34-.4.79-.7 1.28-.9l1.99-.38c1.57-.23 2.26-2.18 1.04-3.21l-1.45-1.25c-.4-.34-.7-.79-.9-1.28l-.38-1.99zM10 13a3 3 0 100-6 3 3 0 000 6z" clip-rule="evenodd" />
+                </svg>
+              </button>
+            </div>
+          </div>
+          <p class="text-base lg:text-lg font-semibold text-indigo-600" id="currentDate"></p>
+        </div>
+      </div>
+    </div>
+
+    <!-- Navigation Menu -->
+    <div class="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
+      <button onclick="showSection('dashboard')" class="nav-btn bg-indigo-600 hover:bg-indigo-700 text-white p-4 rounded-lg shadow-md transition-all duration-200 transform hover:scale-105 flex flex-col items-center justify-center text-center">
+        <div class="text-2xl mb-2">🏠</div>
+        <div class="font-semibold">Dashboard</div>
+      </button>
+      <button onclick="showSection('siswa')" class="nav-btn bg-green-600 hover:bg-green-700 text-white p-4 rounded-lg shadow-md transition-all duration-200 transform hover:scale-105 flex flex-col items-center justify-center text-center">
+        <div class="text-2xl mb-2">👥</div>
+        <div class="font-semibold">Data Siswa</div>
+      </button>
+      <button onclick="showSection('bimbingan')" class="nav-btn bg-orange-600 hover:bg-orange-700 text-white p-4 rounded-lg shadow-md transition-all duration-200 transform hover:scale-105 flex flex-col items-center justify-center text-center">
+        <div class="text-2xl mb-2">🎯</div>
+        <div class="font-semibold">Layanan Bimbingan</div>
+      </button>
+      <button onclick="showSection('laporan')" class="nav-btn bg-purple-600 hover:bg-purple-700 text-white p-4 rounded-lg shadow-md transition-all duration-200 transform hover:scale-105 flex flex-col items-center justify-center text-center">
+        <div class="text-2xl mb-2">📊</div>
+        <div class="font-semibold">Laporan</div>
+      </button>
+    </div>
+
+    <!-- Dashboard Section -->
+    <div id="dashboard" class="section">
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-6 mb-6">
+        <div class="bg-white rounded-lg shadow-md p-6">
+          <div class="flex items-center">
+            <div class="bg-blue-100 p-3 rounded-full"><span class="text-2xl">👥</span></div>
+            <div class="ml-4">
+              <h3 class="text-lg font-semibold text-gray-800">Total Siswa</h3>
+              <p class="text-3xl font-bold text-blue-600" id="totalSiswa">0</p>
+              <p class="text-sm text-gray-500">Siswa aktif terdata</p>
+            </div>
+          </div>
+        </div>
+        <div class="bg-white rounded-lg shadow-md p-6">
+          <div class="flex items-center">
+            <div class="bg-green-100 p-3 rounded-full"><span class="text-2xl">✅</span></div>
+            <div class="ml-4">
+              <h3 class="text-lg font-semibold text-gray-800">Bimbingan Selesai</h3>
+              <p class="text-3xl font-bold text-green-600" id="bimbinganSelesai">0</p>
+              <p class="text-sm text-gray-500">Siswa tuntas dibimbing</p>
+            </div>
+          </div>
+        </div>
+        <div class="bg-white rounded-lg shadow-md p-6">
+          <div class="flex items-center">
+            <div class="bg-orange-100 p-3 rounded-full"><span class="text-2xl">⏳</span></div>
+            <div class="ml-4">
+              <h3 class="text-lg font-semibold text-gray-800">Perlu Tindak Lanjut</h3>
+              <p class="text-3xl font-bold text-orange-600" id="perluTindakLanjut">0</p>
+              <p class="text-sm text-gray-500">Memerlukan perhatian</p>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="bg-white rounded-lg shadow-md p-6">
+        <h3 class="text-xl font-semibold text-gray-800 mb-4">📋 Agenda Bimbingan (7 Hari ke Depan)</h3>
+        <div class="space-y-3" id="agendaHariIni">
+          <!-- Agenda akan di-render oleh JavaScript dari Firestore -->
+          <p class="text-gray-500 text-center">Memuat agenda...</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- Data Siswa Section -->
+    <div id="siswa" class="section hidden">
+      <div class="bg-white rounded-lg shadow-md p-6">
+        <div class="flex flex-col sm:flex-row justify-between items-start sm:items-center mb-6">
+          <h3 class="text-xl font-semibold text-gray-800 mb-4 sm:mb-0">👥 Data Siswa Kelas</h3>
+          <div class="flex flex-col sm:flex-row gap-2">
+            <button onclick="showImportExcel()" class="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg transition-colors shadow-md">
+              📥 Import Excel
+            </button>
+            <button onclick="showAddSiswaForm()" class="bg-green-600 hover:bg-green-700 text-white px-4 py-2 rounded-lg transition-colors shadow-md">
+              ➕ Tambah Siswa
+            </button>
+          </div>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full table-auto">
+            <thead>
+              <tr class="bg-gray-50">
+                <th class="px-4 py-3 text-left text-sm font-semibold text-gray-600">No</th>
+                <th class="px-4 py-3 text-left text-sm font-semibold text-gray-600">Nama Siswa</th>
+                <th class="px-4 py-3 text-left text-sm font-semibold text-gray-600">Kelas</th>
+                <th class="px-4 py-3 text-left text-sm font-semibold text-gray-600">NIS</th>
+                <th class="px-4 py-3 text-left text-sm font-semibold text-gray-600">Orang Tua</th>
+                <th class="px-4 py-3 text-left text-sm font-semibold text-gray-600">Status Bimbingan</th>
+                <th class="px-4 py-3 text-left text-sm font-semibold text-gray-600">Aksi</th>
+              </tr>
+            </thead>
+            <tbody id="daftarSiswa">
+              <!-- Daftar siswa akan di-render oleh JavaScript dari Firestore -->
+              <tr><td colspan="7" class="text-center text-gray-500 py-4">Memuat data siswa...</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- Layanan Bimbingan Section -->
+    <div id="bimbingan" class="section hidden">
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-6 mb-6">
+        <div class="bg-white rounded-lg shadow-md p-6">
+          <h3 class="text-xl font-semibold text-gray-800 mb-4">🎯 Jenis Layanan Bimbingan</h3>
+          <div class="space-y-3">
+            <button onclick="pilihLayanan('Bimbingan Akademik')" class="w-full text-left p-3 bg-blue-50 hover:bg-blue-100 rounded-lg border border-blue-200 transition-colors">
+              <div class="font-semibold text-blue-800">📚 Bimbingan Akademik</div>
+              <div class="text-sm text-blue-600">Bantuan kesulitan belajar dan prestasi</div>
+            </button>
+            <button onclick="pilihLayanan('Bimbingan Pribadi')" class="w-full text-left p-3 bg-green-50 hover:bg-green-100 rounded-lg border border-green-200 transition-colors">
+              <div class="font-semibold text-green-800">🧠 Bimbingan Pribadi</div>
+              <div class="text-sm text-green-600">Pengembangan kepribadian dan karakter</div>
+            </button>
+            <button onclick="pilihLayanan('Bimbingan Sosial')" class="w-full text-left p-3 bg-orange-50 hover:bg-orange-100 rounded-lg border border-orange-200 transition-colors">
+              <div class="font-semibold text-orange-800">👥 Bimbingan Sosial</div>
+              <div class="text-sm text-orange-600">Hubungan interpersonal dan adaptasi</div>
+            </button>
+            <button onclick="pilihLayanan('Bimbingan Karir')" class="w-full text-left p-3 bg-purple-50 hover:bg-purple-100 rounded-lg border border-purple-200 transition-colors">
+              <div class="font-semibold text-purple-800">🚀 Bimbingan Karir</div>
+              <div class="text-sm text-purple-600">Perencanaan masa depan dan karir</div>
+            </button>
+          </div>
+        </div>
+        <div class="bg-white rounded-lg shadow-md p-6">
+          <h3 class="text-xl font-semibold text-gray-800 mb-4">📝 Form Bimbingan</h3>
+          <!-- Form ini sekarang terhubung ke fungsi Firebase -->
+          <form id="formBimbingan" onsubmit="simpanBimbingan(event)">
+            <div class="mb-4">
+              <label class="block text-sm font-medium text-gray-700 mb-2">Nama Siswa</label>
+              <!-- Dropdown ini sekarang akan berisi ID siswa di 'value' -->
+              <select id="siswaSelectBimbingan" name="namaSiswa" class="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500" required>
+                <option value="">Pilih Siswa</option>
+                <!-- Opsi siswa akan di-render oleh JavaScript -->
+              </select>
+            </div>
+            <div class="mb-4">
+              <label class="block text-sm font-medium text-gray-700 mb-2">Jenis Layanan</label>
+              <select id="jenisLayanan" name="jenisLayanan" class="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500" required>
+                <option value="">Pilih Jenis Layanan</option>
+                <option value="Bimbingan Akademik">Bimbingan Akademik</option>
+                <option value="Bimbingan Pribadi">Bimbingan Pribadi</option>
+                <option value="Bimbingan Sosial">Bimbingan Sosial</option>
+                <option value="Bimbingan Karir">Bimbingan Karir</option>
+              </select>
+            </div>
+            <div class="mb-4">
+              <label class="block text-sm font-medium text-gray-700 mb-2">Deskripsi Masalah</label>
+              <textarea name="deskripsi" class="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 h-24" placeholder="Jelaskan masalah atau kebutuhan bimbingan..." required></textarea>
+            </div>
+            <div class="mb-4">
+              <label class="block text-sm font-medium text-gray-700 mb-2">Rencana Tindak Lanjut</label>
+              <textarea name="tindakLanjut" class="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500 h-20" placeholder="Rencana tindak lanjut..." required></textarea>
+            </div>
+            
+            <fieldset class="border border-gray-300 rounded-lg p-4 mb-4">
+                <legend class="text-sm font-medium text-gray-700 px-2">Jadwalkan Bimbingan Selanjutnya (Opsional)</legend>
+                <div class="grid grid-cols-2 gap-4">
+                    <div>
+                        <label class="block text-sm font-medium text-gray-700 mb-2">Tanggal</label>
+                        <input type="date" name="tanggalAgenda" class="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500">
+                    </div>
+                    <div>
+                        <label class="block text-sm font-medium text-gray-700 mb-2">Waktu</label>
+                        <input type="time" name="waktuAgenda" class="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500">
+                    </div>
+                </div>
+            </fieldset>
+
+            <button type="submit" class="w-full bg-blue-600 hover:bg-blue-700 text-white py-3 px-4 rounded-lg font-semibold transition-colors">
+              💾 Simpan Bimbingan
+            </button>
+          </form>
+        </div>
+      </div>
+    </div>
+
+    <!-- Laporan Section -->
+    <div id="laporan" class="section hidden">
+      <div class="bg-white rounded-lg shadow-md p-6 mb-6">
+        <h3 class="text-xl font-semibold text-gray-800 mb-4">📊 Laporan Bimbingan</h3>
+        <div class="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
+          <div class="bg-blue-50 p-4 rounded-lg">
+            <h4 class="font-semibold text-blue-800">Akademik</h4>
+            <p class="text-2xl font-bold text-blue-600" id="laporanAkademik">0</p>
+            <p class="text-sm text-blue-600">kasus</p>
+          </div>
+          <div class="bg-green-50 p-4 rounded-lg">
+            <h4 class="font-semibold text-green-800">Pribadi</h4>
+            <p class="text-2xl font-bold text-green-600" id="laporanPribadi">0</p>
+            <p class="text-sm text-green-600">kasus</p>
+          </div>
+          <div class="bg-orange-50 p-4 rounded-lg">
+            <h4 class="font-semibold text-orange-800">Sosial</h4>
+            <p class="text-2xl font-bold text-orange-600" id="laporanSosial">0</p>
+            <p class="text-sm text-orange-600">kasus</p>
+          </div>
+          <div class="bg-purple-50 p-4 rounded-lg">
+            <h4 class="font-semibold text-purple-800">Karir</h4>
+            <p class="text-2xl font-bold text-purple-600" id="laporanKarir">0</p>
+            <p class="text-sm text-purple-600">kasus</p>
+          </div>
+        </div>
+        <div class="mb-4 space-y-2 sm:space-y-0 sm:space-x-2 flex flex-wrap gap-2">
+          <!-- Tombol-tombol ini sekarang memanggil fungsi async Firebase -->
+          <button onclick="generateLaporan()" class="w-full sm:w-auto bg-gray-600 hover:bg-gray-700 text-white px-6 py-2 rounded-lg transition-colors">
+            📄 Generate Laporan Global
+          </button>
+          <button onclick="showModalCetakPDF()" class="w-full sm:w-auto bg-red-600 hover:bg-red-700 text-white px-6 py-2 rounded-lg transition-colors">
+            🖨️ Cetak Laporan Siswa (PDF)
+          </button>
+          <button onclick="exportData()" class="w-full sm:w-auto bg-green-600 hover:bg-green-700 text-white px-6 py-2 rounded-lg transition-colors">
+            📊 Export Data (Excel)
+          </button>
+        </div>
+      </div>
+      <div class="bg-white rounded-lg shadow-md p-6">
+        <h3 class="text-xl font-semibold text-gray-800 mb-4">📈 Riwayat Bimbingan Terbaru</h3>
+        <div class="space-y-4" id="riwayatBimbingan">
+          <!-- Riwayat akan di-render oleh JavaScript dari Firestore -->
+          <p class="text-gray-500 text-center">Memuat riwayat bimbingan...</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Laporan Global PDF -->
+  <div id="modalLaporanGlobal" class="fixed inset-0 bg-black bg-opacity-50 hidden items-center justify-center z-50 p-4">
+    <div class="bg-white rounded-lg p-6 max-w-md w-full mx-auto fade-in">
+      <div class="flex justify-between items-center mb-6">
+        <h3 class="text-xl font-semibold text-gray-800">📄 Cetak Laporan Global Bulanan</h3>
+        <button onclick="closeModal('modalLaporanGlobal')" class="text-gray-500 hover:text-gray-700 text-2xl">&times;</button>
+      </div>
+      <!-- Form ini sekarang memanggil fungsi async Firebase -->
+      <form id="formCetakLaporanGlobal" onsubmit="prosesCetakLaporanGlobal(event)">
+        <div class="mb-6">
+            <label class="block text-sm font-medium text-gray-700 mb-2">Pilih Bulan Laporan</label>
+            <input type="month" id="bulanLaporanGlobal" class="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500" required>
+        </div>
+        <div class="flex justify-end space-x-3">
+          <button type="button" onclick="closeModal('modalLaporanGlobal')" class="px-6 py-2 border border-gray-300 rounded-lg text-gray-700 hover:bg-gray-50 transition-colors">
+            Batal
+          </button>
+          <button type="submit" class="px-6 py-2 bg-gray-600 hover:bg-gray-700 text-white rounded-lg transition-colors">
+            📄 Cetak Laporan
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal Cetak PDF Siswa -->
+  <div id="modalCetakPDF" class="fixed inset-0 bg-black bg-opacity-50 hidden items-center justify-center z-50 p-4">
+    <div class="bg-white rounded-lg p-6 max-w-md w-full mx-auto fade-in">
+      <div class="flex justify-between items-center mb-6">
+        <h3 class="text-xl font-semibold text-gray-800">🖨️ Cetak Laporan Siswa</h3>
+        <button onclick="closeModal('modalCetakPDF')" class="text-gray-500 hover:text-gray-700 text-2xl">&times;</button>
+      </div>
+      <!-- Form ini sekarang memanggil fungsi async Firebase -->
+      <form id="formCetakPDF" onsubmit="prosesCetakPDF(event)">
+        <div class="mb-4">
+          <label class="block text-sm font-medium text-gray-700 mb-2">Pilih Siswa</label>
+          <!-- Dropdown ini sekarang berisi ID siswa -->
+          <select id="siswaSelectPDF" name="namaSiswa" class="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500" required>
+            <option value="">Pilih Siswa</option>
+            <!-- Opsi diisi oleh JS -->
+          </select>
+        </div>
+        <div class="mb-6">
+            <label class="block text-sm font-medium text-gray-700 mb-2">Pilih Bulan Laporan</label>
+            <input type="month" id="bulanLaporan" class="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500" required>
+        </div>
+        <div class="flex justify-end space-x-3">
+          <button type="button" onclick="closeModal('modalCetakPDF')" class="px-6 py-2 border border-gray-300 rounded-lg text-gray-700 hover:bg-gray-50 transition-colors">
+            Batal
+          </button>
+          <button type="submit" class="px-6 py-2 bg-red-600 hover:bg-red-700 text-white rounded-lg transition-colors">
+            🖨️ Cetak PDF
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+
+  <!-- Modal Setting Tahun Ajaran -->
+  <div id="modalSettingTahun" class="fixed inset-0 bg-black bg-opacity-50 hidden items-center justify-center z-50 p-4">
+    <div class="bg-white rounded-lg p-6 max-w-lg w-full mx-auto modal-content fade-in">
+      <div class="flex justify-between items-center mb-6">
+        <h3 class="text-xl font-semibold text-gray-800">⚙️ Pengaturan Aplikasi</h3>
+        <button onclick="closeModal('modalSettingTahun')" class="text-gray-500 hover:text-gray-700 text-2xl">&times;</button>
+      </div>
+      <!-- Form ini sekarang memanggil fungsi async Firebase -->
+      <form id="formSettingTahun" onsubmit="simpanTahunAjaran(event)">
+        <div class="mb-4">
+          <label class="block text-sm font-medium text-gray-700 mb-2">Nama Guru Wali *</label>
+          <input type="text" id="inputNamaGuruWali" class="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500" placeholder="Masukkan nama lengkap Anda" required>
+        </div>
+        <div class="mb-4">
+          <label class="block text-sm font-medium text-gray-700 mb-2">NIP Guru Wali (Opsional)</label>
+          <input type="text" id="inputNipGuruWali" class="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500" placeholder="Masukkan NIP Anda">
+        </div>
+        <div class="grid grid-cols-2 gap-4 mb-4">
+          <div>
+            <label class="block text-sm font-medium text-gray-700 mb-2">Tahun Ajaran *</label>
+            <select id="selectTahunAjaran" class="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500" required>
+              <option value="2025/2026">2025/2026</option>
+              <option value="2026/2027">2026/2027</option>
+              <option value="2027/2028">2027/2028</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-sm font-medium text-gray-700 mb-2">Semester *</label>
+            <div class="flex items-center space-x-4 p-3 border border-gray-300 rounded-lg">
+              <label class="flex items-center"><input type="radio" name="semester" value="1" class="mr-2" checked> Ganjil</label>
+              <label class="flex items-center"><input type="radio" name="semester" value="2" class="mr-2"> Genap</label>
+            </div>
+          </div>
+        </div>
+        <div class="flex justify-end space-x-3 mt-6">
+          <button type="button" onclick="closeModal('modalSettingTahun')" class="px-6 py-2 border border-gray-300 rounded-lg text-gray-700 hover:bg-gray-50 transition-colors">
+            Batal
+          </button>
+          <button type="submit" class="px-6 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg transition-colors">
+            Simpan Pengaturan
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal Tambah Siswa -->
+  <div id="modalTambahSiswa" class="fixed inset-0 bg-black bg-opacity-50 hidden items-center justify-center z-50 p-4">
+    <div class="bg-white rounded-lg p-6 max-w-3xl w-full mx-auto modal-content max-h-screen overflow-y-auto fade-in">
+      <div class="flex justify-between items-center mb-6">
+        <h3 class="text-xl font-semibold text-gray-800">➕ Tambah Siswa Baru</h3>
+        <button onclick="closeModal('modalTambahSiswa')" class="text-gray-500 hover:text-gray-700 text-2xl">&times;</button>
+      </div>
+      <!-- Form ini sekarang memanggil fungsi async Firebase -->
+      <form id="formTambahSiswa" onsubmit="simpanSiswaBaru(event)">
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div class="mb-4">
+            <label class="block text-sm font-medium text-gray-700 mb-2">Nama Lengkap *</label>
+            <input type="text" name="nama" class="w-full p-3 border border-gray-300 rounded-lg" required>
+          </div>
+          <div class="mb-4">
+            <label class="block text-sm font-medium text-gray-700 mb-2">Kelas *</label>
+            <select name="kelas" id="tambahKelas" class="w-full p-3 border border-gray-300 rounded-lg" required>
+              <option value="">Pilih Kelas</option>
+              <!-- Diisi oleh JS -->
+            </select>
+          </div>
+          <div class="mb-4">
+            <label class="block text-sm font-medium text-gray-700 mb-2">NIS (Nomor Induk Siswa) *</label>
+            <input type="text" name="nis" class="w-full p-3 border border-gray-300 rounded-lg" required>
+          </div>
+          <div class="mb-4">
+            <label class="block text-sm font-medium text-gray-700 mb-2">NISN</label>
+            <input type="text" name="nisn" class="w-full p-3 border border-gray-300 rounded-lg">
+          </div>
+          <div class="mb-4">
+            <label class="block text-sm font-medium text-gray-700 mb-2">Nama Orang Tua/Wali *</label>
+            <input type="text" name="namaOrtu" class="w-full p-3 border border-gray-300 rounded-lg" required>
+          </div>
+          <div class="mb-4">
+            <label class="block text-sm font-medium text-gray-700 mb-2">Pekerjaan Orang Tua</label>
+            <input type="text" name="pekerjaanOrtu" class="w-full p-3 border border-gray-300 rounded-lg">
+          </div>
+          <div class="mb-4">
+            <label class="block text-sm font-medium text-gray-700 mb-2">Tempat Lahir</label>
+            <input type="text" name="tempatLahir" class="w-full p-3 border border-gray-300 rounded-lg">
+          </div>
+          <div class="mb-4">
+            <label class="block text-sm font-medium text-gray-700 mb-2">Tanggal Lahir</label>
+            <input type="date" name="tanggalLahir" class="w-full p-3 border border-gray-300 rounded-lg">
+          </div>
+          <div class="mb-4">
+            <label class="block text-sm font-medium text-gray-700 mb-2">Cita-cita</label>
+            <input type="text" name="citaCita" class="w-full p-3 border border-gray-300 rounded-lg">
+          </div>
+          <div class="mb-4">
+            <label class="block text-sm font-medium text-gray-700 mb-2">No. HP Siswa</label>
+            <input type="tel" name="hpSiswa" class="w-full p-3 border border-gray-300 rounded-lg">
+          </div>
+          <div class="mb-4 md:col-span-2">
+            <label class="block text-sm font-medium text-gray-700 mb-2">No. HP Orang Tua *</Lg>
+            <input type="tel" name="hpOrtu" class="w-full p-3 border border-gray-300 rounded-lg" required>
+          </div>
+        </div>
+        <div class="flex justify-end space-x-3 mt-6">
+          <button type="button" onclick="closeModal('modalTambahSiswa')" class="px-6 py-2 border border-gray-300 rounded-lg text-gray-700 hover:bg-gray-50">Batal</button>
+          <button type="submit" class="px-6 py-2 bg-green-600 hover:bg-green-700 text-white rounded-lg">Simpan Siswa</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal Detail Siswa -->
+  <div id="modalDetailSiswa" class="fixed inset-0 bg-black bg-opacity-50 hidden items-center justify-center z-50 p-4">
+    <div class="bg-white rounded-lg p-6 max-w-lg w-full mx-auto modal-content fade-in">
+      <div class="flex justify-between items-center mb-4">
+        <h3 class="text-xl font-semibold text-gray-800">👁️ Detail Siswa</h3>
+        <button onclick="closeModal('modalDetailSiswa')" class="text-gray-500 hover:text-gray-700 text-2xl">&times;</button>
+      </div>
+      <div id="isiDetailSiswa" class="space-y-2 text-gray-700">
+        <!-- Konten diisi oleh JS dari Firebase -->
+      </div>
+      <button type="button" onclick="closeModal('modalDetailSiswa')" class="w-full mt-6 px-6 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg">Tutup</button>
+    </div>
+  </div>
+
+  <!-- Modal Edit Siswa -->
+  <div id="modalEditSiswa" class="fixed inset-0 bg-black bg-opacity-50 hidden items-center justify-center z-50 p-4">
+    <div class="bg-white rounded-lg p-6 max-w-3xl w-full mx-auto modal-content max-h-screen overflow-y-auto fade-in">
+      <div class="flex justify-between items-center mb-6">
+        <h3 class="text-xl font-semibold text-gray-800">✏️ Edit Data Siswa</h3>
+        <button onclick="closeModal('modalEditSiswa')" class="text-gray-500 hover:text-gray-700 text-2xl">&times;</button>
+      </div>
+      <!-- Form ini sekarang memanggil fungsi async Firebase -->
+      <form id="formEditSiswa" onsubmit="simpanEditSiswa(event)">
+        <input type="hidden" id="editSiswaId" name="siswaId">
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div class="mb-4">
+            <label class="block text-sm font-medium text-gray-700 mb-2">Nama Lengkap *</label>
+            <input type="text" id="editNama" name="nama" class="w-full p-3 border border-gray-300 rounded-lg" required>
+          </div>
+          <div class="mb-4">
+            <label class="block text-sm font-medium text-gray-700 mb-2">Kelas *</label>
+            <select id="editKelas" name="kelas" class="w-full p-3 border border-gray-300 rounded-lg" required>
+              <option value="">Pilih Kelas</option>
+              <!-- Diisi oleh JS -->
+            </select>
+          </div>
+          <div class="mb-4">
+            <label class="block text-sm font-medium text-gray-700 mb-2">NIS (Nomor Induk Siswa) *</label>
+            <input type="text" id="editNis" name="nis" class="w-full p-3 border border-gray-300 rounded-lg" required>
+          </div>
+          <div class="mb-4">
+            <label class="block text-sm font-medium text-gray-700 mb-2">NISN</label>
+            <input type="text" id="editNisn" name="nisn" class="w-full p-3 border border-gray-300 rounded-lg">
+          </div>
+          <div class="mb-4">
+            <label class="block text-sm font-medium text-gray-700 mb-2">Nama Orang Tua/Wali *</label>
+            <input type="text" id="editNamaOrtu" name="namaOrtu" class="w-full p-3 border border-gray-300 rounded-lg" required>
+          </div>
+          <div class="mb-4">
+            <label class="block text-sm font-medium text-gray-700 mb-2">Pekerjaan Orang Tua</label>
+            <input type="text" id="editPekerjaanOrtu" name="pekerjaanOrtu" class="w-full p-3 border border-gray-300 rounded-lg">
+          </div>
+          <div class="mb-4">
+            <label class="block text-sm font-medium text-gray-700 mb-2">Tempat Lahir</label>
+            <input type="text" id="editTempatLahir" name="tempatLahir" class="w-full p-3 border border-gray-300 rounded-lg">
+          </div>
+          <div class="mb-4">
+            <label class="block text-sm font-medium text-gray-700 mb-2">Tanggal Lahir</Lg>
+            <input type="date" id="editTanggalLahir" name="tanggalLahir" class="w-full p-3 border border-gray-300 rounded-lg">
+          </div>
+          <div class="mb-4">
+            <label class="block text-sm font-medium text-gray-700 mb-2">Cita-cita</label>
+            <input type="text" id="editCitaCita" name="citaCita" class="w-full p-3 border border-gray-300 rounded-lg">
+          </div>
+          <div class="mb-4">
+            <label class="block text-sm font-medium text-gray-700 mb-2">No. HP Siswa</label>
+            <input type="tel" id="editHpSiswa" name="hpSiswa" class="w-full p-3 border border-gray-300 rounded-lg">
+          </div>
+          <div class="mb-4">
+            <label class="block text-sm font-medium text-gray-700 mb-2">No. HP Orang Tua *</label>
+            <input type="tel" id="editHpOrtu" name="hpOrtu" class="w-full p-3 border border-gray-300 rounded-lg" required>
+          </div>
+          <div class="mb-4">
+            <label class="block text-sm font-medium text-gray-700 mb-2">Status Bimbingan *</label>
+            <select id="editStatus" name="status" class="w-full p-3 border border-gray-300 rounded-lg" required>
+              <option value="Baru">Baru</option>
+              <option value="Berlangsung">Berlangsung</option>
+              <option value="Perlu Bimbingan">Perlu Bimbingan</option>
+              <option value="Selesai">Selesai</option>
+            </select>
+          </div>
+        </div>
+        <div class="flex justify-end space-x-3 mt-6">
+          <button type="button" onclick="closeModal('modalEditSiswa')" class="px-6 py-2 border border-gray-300 rounded-lg text-gray-700 hover:bg-gray-50">Batal</button>
+          <button type="submit" class="px-6 py-2 bg-yellow-600 hover:bg-yellow-700 text-white rounded-lg">Update Siswa</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+
+  <!-- Modal Import Excel -->
+  <div id="modalImportExcel" class="fixed inset-0 bg-black bg-opacity-50 hidden items-center justify-center z-50 p-4">
+    <div class="bg-white rounded-lg p-6 max-w-lg w-full mx-auto modal-content fade-in">
+      <div class="flex justify-between items-center mb-6">
+        <h3 class="text-xl font-semibold text-gray-800">📥 Import Data Siswa dari Excel</h3>
+        <button onclick="closeModal('modalImportExcel')" class="text-gray-500 hover:text-gray-700 text-2xl">&times;</button>
+      </div>
+      
+      <div class="mb-4 p-4 bg-blue-50 border border-blue-200 rounded-lg">
+        <h4 class="font-semibold text-blue-800 mb-2">Petunjuk Format Excel</h4>
+        <p class="text-sm text-gray-700 mb-2">Pastikan file Excel Anda (pada baris pertama) memiliki header kolom persis seperti berikut (urutan tidak masalah):</p>
+        <div class="flex flex-wrap gap-1 text-xs mb-2">
+            <code class="bg-gray-200 p-1 rounded">Nama Lengkap</code>
+            <code class="bg-gray-200 p-1 rounded">NIS</code>
+            <code class="bg-gray-200 p-1 rounded">NISN</code>
+            <code class="bg-gray-200 p-1 rounded">Kelas</code>
+            <code class="bg-gray-200 p-1 rounded">Nama Ortu</code>
+            <code class="bg-gray-200 p-1 rounded">Pekerjaan Ortu</code>
+            <code class="bg-gray-200 p-1 rounded">Tempat Lahir</code>
+            <code class="bg-gray-200 p-1 rounded">Tanggal Lahir</code>
+            <code class="bg-gray-200 p-1 rounded">Cita-cita</code>
+            <code class="bg-gray-200 p-1 rounded">HP Siswa</code>
+            <code class="bg-gray-200 p-1 rounded">HP Ortu</code>
+        </div>
+        <p class="text-sm text-gray-700 mt-2">Kolom <code class="text-xs bg-gray-200 p-1 rounded">Nama Lengkap</code>, <code class="text-xs bg-gray-200 p-1 rounded">NIS</code>, dan <code class="text-xs bg-gray-200 p-1 rounded">Kelas</code> wajib diisi.</p>
+        <p class="text-sm text-gray-700 mt-1">Format tanggal: YYYY-MM-DD atau format tanggal standar Excel.</p>
+      </div>
+
+      <!-- Input ini sekarang memanggil fungsi async Firebase -->
+      <label class="block text-sm font-medium text-gray-700 mb-2">Pilih File (.xlsx, .xls)</label>
+      <input type="file" id="fileExcelSiswa" accept=".xlsx, .xls" class="w-full p-3 border border-gray-300 rounded-lg file:mr-3 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100" onchange="handleImportFile(event)">
+
+      <div class="flex justify-end space-x-3 mt-6">
+        <button type="button" onclick="closeModal('modalImportExcel')" class="px-6 py-2 border border-gray-300 rounded-lg text-gray-700 hover:bg-gray-50 transition-colors">
+          Batal
+        </button>
+      </div>
+    </div>
+  </div>
+
+
+  <!-- Modal Custom Alert & Confirm -->
+  <div id="modalCustomAlert" class="fixed inset-0 bg-black bg-opacity-60 hidden items-center justify-center z-50 p-4">
+    <div class="bg-white rounded-lg p-6 max-w-sm w-full mx-auto modal-content fade-in">
+      <div class="flex justify-between items-center mb-4">
+        <h3 id="customAlertTitle" class="text-xl font-semibold text-gray-800">Notifikasi</h3>
+        <button onclick="closeModal('modalCustomAlert')" class="text-gray-500 hover:text-gray-700 text-2xl">&times;</button>
+      </div>
+      <p id="customAlertMessage" class="text-gray-700 mb-6">Ini adalah pesan alert.</p>
+      <div id="customAlertButtons" class="flex justify-end">
+        <button id="customAlertOk" class="px-6 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg">OK</button>
+      </div>
+      <div id="customConfirmButtons" class="flex justify-end space-x-3 hidden">
+        <button id="customConfirmCancel" class="px-6 py-2 border border-gray-300 rounded-lg text-gray-700 hover:bg-gray-50">Batal</button>
+        <button id="customConfirmOk" class="px-6 py-2 bg-red-600 hover:bg-red-700 text-white rounded-lg">Ya, Hapus</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal Edit Bimbingan -->
+  <div id="modalEditBimbingan" class="fixed inset-0 bg-black bg-opacity-50 hidden items-center justify-center z-50 p-4">
+    <div class="bg-white rounded-lg p-6 max-w-lg w-full mx-auto modal-content max-h-screen overflow-y-auto fade-in">
+      <div class="flex justify-between items-center mb-6">
+        <h3 class="text-xl font-semibold text-gray-800">✏️ Edit Riwayat Bimbingan</h3>
+        <button onclick="closeModal('modalEditBimbingan')" class="text-gray-500 hover:text-gray-700 text-2xl">&times;</button>
+      </div>
+      <!-- Form ini sekarang memanggil fungsi async Firebase -->
+      <form id="formEditBimbingan" onsubmit="simpanEditBimbingan(event)">
+        <input type="hidden" id="editBimbinganId" name="bimbinganId">
+        <div class="mb-4">
+          <label class="block text-sm font-medium text-gray-700 mb-2">Nama Siswa</label>
+          <input type="text" id="editBimbinganNamaSiswa" class="w-full p-3 border border-gray-300 rounded-lg bg-gray-100" readonly>
+        </div>
+        <div class="mb-4">
+          <label class="block text-sm font-medium text-gray-700 mb-2">Jenis Layanan</label>
+          <select id="editJenisLayanan" name="jenisLayanan" class="w-full p-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500" required>
+            <option value="Bimbingan Akademik">Bimbingan Akademik</option>
+            <option value="Bimbingan Pribadi">Bimbingan Pribadi</option>
+            <option value="Bimbingan Sosial">Bimbingan Sosial</option>
+            <option value="Bimbingan Karir">Bimbingan Karir</option>
+          </select>
+        </div>
+        <div class="mb-4">
+          <label class="block text-sm font-medium text-gray-700 mb-2">Deskripsi Masalah</label>
+          <textarea id="editDeskripsi" name="deskripsi" class="w-full p-3 border border-gray-300 rounded-lg h-24" required></textarea>
+        </div>
+        <div class="mb-4">
+          <label class="block text-sm font-medium text-gray-700 mb-2">Rencana Tindak Lanjut</label>
+          <textarea id="editTindakLanjut" name="tindakLanjut" class="w-full p-3 border border-gray-300 rounded-lg h-20" required></textarea>
+        </div>
+        <div class="mb-4">
+          <label class="block text-sm font-medium text-gray-700 mb-2">Status Bimbingan</label>
+          <select id="editStatusBimbingan" name="status" class="w-full p-3 border border-gray-300 rounded-lg" required>
+            <option value="Baru">Baru</option>
+            <option value="Berlangsung">Berlangsung</option>
+            <option value="Selesai">Selesai</option>
+          </select>
+        </div>
+        <div class="flex justify-end space-x-3 mt-6">
+          <button type="button" onclick="closeModal('modalEditBimbingan')" class="px-6 py-2 border border-gray-300 rounded-lg text-gray-700 hover:bg-gray-50">Batal</button>
+          <button type="submit" class="px-6 py-2 bg-yellow-600 hover:bg-yellow-700 text-white rounded-lg">Update Bimbingan</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal Konseling (Chat Demo) -->
+  <div id="modalKonseling" class="fixed inset-0 bg-black bg-opacity-50 hidden items-center justify-center z-50 p-4">
+    <div class="bg-white rounded-lg shadow-xl w-full max-w-lg mx-auto modal-content fade-in flex flex-col" style="height: 70vh;">
+      <div class="flex justify-between items-center p-4 border-b">
+        <h3 id="konselingTitle" class="text-xl font-semibold text-gray-800">💬 Konseling</h3>
+        <button onclick="closeModal('modalKonseling')" class="text-gray-500 hover:text-gray-700 text-2xl">&times;</button>
+      </div>
+      <div id="chatBox" class="flex-1 p-4 space-y-4 overflow-y-auto bg-gray-50">
+        <!-- Pesan chat akan muncul di sini -->
+      </div>
+      <form onsubmit="kirimPesan(event)" class="p-4 border-t">
+        <div class="flex space-x-2">
+          <input type="text" id="chatInput" class="w-full p-3 border border-gray-300 rounded-lg" placeholder="Ketik pesan demo...">
+          <button type="submit" class="px-6 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg">Kirim</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+</body>
+</html>
+
+
+
